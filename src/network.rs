@@ -138,7 +138,10 @@ pub fn address(network: &str) -> Result<Ipv4Addr> {
 }
 
 pub async fn magic_dns_names(ip: Ipv4Addr) -> Vec<String> {
-    if !matches!(ip.octets(), [100, 64..=127, _, _]) {
+    // Loopback is the Tailscale Serve setup: Skydive binds 127.0.0.1 and
+    // Serve forwards tailnet HTTPS requests with this PC's MagicDNS name
+    // as Host, so discover that name even though the bind IP is local.
+    if !ip.is_loopback() && !matches!(ip.octets(), [100, 64..=127, _, _]) {
         return vec![];
     }
     let mut command = tokio::process::Command::new("tailscale.exe");
@@ -147,19 +150,21 @@ pub async fn magic_dns_names(ip: Ipv4Addr) -> Vec<String> {
         .creation_flags(super::HIDDEN)
         .kill_on_drop(true);
     match tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await {
-        Ok(Ok(output)) if output.status.success() => names_from_status(ip, &output.stdout),
+        Ok(Ok(output)) if output.status.success() => names_from_status((!ip.is_loopback()).then_some(ip), &output.stdout),
         _ => vec![],
     }
 }
 
-fn names_from_status(ip: Ipv4Addr, output: &[u8]) -> Vec<String> {
+fn names_from_status(ip: Option<Ipv4Addr>, output: &[u8]) -> Vec<String> {
     let Ok(status) = serde_json::from_slice::<serde_json::Value>(output) else {
         return vec![];
     };
     let own = &status["Self"];
-    let matches_ip = own["TailscaleIPs"].as_array().is_some_and(|ips| {
-        ips.iter()
-            .any(|v| v.as_str().and_then(|s| s.parse().ok()) == Some(ip))
+    let matches_ip = ip.is_none_or(|ip| {
+        own["TailscaleIPs"].as_array().is_some_and(|ips| {
+            ips.iter()
+                .any(|v| v.as_str().and_then(|s| s.parse().ok()) == Some(ip))
+        })
     });
     let name = own["DNSName"]
         .as_str()
@@ -238,23 +243,28 @@ fn discovers_magic_dns_names_for_own_ipv4() {
         .unwrap()
     };
     assert_eq!(
-        names_from_status(ip, &status("renamed-pc.example.ts.net.")),
+        names_from_status(Some(ip), &status("renamed-pc.example.ts.net.")),
         ["renamed-pc", "renamed-pc.example.ts.net"]
     );
     assert_eq!(
-        names_from_status(ip, &status("renamed-pc.example.ts.net")),
+        names_from_status(Some(ip), &status("renamed-pc.example.ts.net")),
         ["renamed-pc", "renamed-pc.example.ts.net"]
     );
     assert!(
         names_from_status(
-            Ipv4Addr::new(100, 64, 0, 2),
+            Some(Ipv4Addr::new(100, 64, 0, 2)),
             &status("renamed-pc.example.ts.net.")
         )
         .is_empty()
     );
     for name in ["", "bad host.example.ts.net.", "100.64.0.1"] {
-        assert!(names_from_status(ip, &status(name)).is_empty());
+        assert!(names_from_status(Some(ip), &status(name)).is_empty());
     }
-    assert!(names_from_status(ip, b"{}").is_empty());
-    assert!(names_from_status(ip, b"invalid json").is_empty());
+    assert!(names_from_status(Some(ip), b"{}").is_empty());
+    assert!(names_from_status(Some(ip), b"invalid json").is_empty());
+    // Loopback (Tailscale Serve) discovery skips the bind-IP match.
+    assert_eq!(
+        names_from_status(None, &status("renamed-pc.example.ts.net.")),
+        ["renamed-pc", "renamed-pc.example.ts.net"]
+    );
 }
