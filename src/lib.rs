@@ -181,7 +181,7 @@ async fn handle(State(s): State<Bridge>, Json(q): Json<Value>) -> Response {
         "tools/call"
             if matches!(
                 q["params"]["name"].as_str(),
-                Some("AX" | "system_info" | "screenshot" | "mouse" | "keyboard" | "dom")
+                Some("AX" | "system_info" | "screenshot" | "mouse" | "keyboard" | "sequence" | "dom")
             ) => {}
         "tools/call" => return error(-32602, "Unknown Skydive tool"),
         _ => return error(-32601, "Unsupported method"),
@@ -391,12 +391,10 @@ pub async fn serve_desktop(
         ip
     };
     let host = format!("{advertised}:{port}");
-    // Accept the bare MagicDNS name too: Tailscale Serve terminates HTTPS
-    // on 443 and forwards the bare name as Host to the loopback listener.
     let magic_dns_hosts: Vec<_> = network::magic_dns_names(ip)
         .await
         .into_iter()
-        .flat_map(|name| [format!("{name}:{port}"), name])
+        .map(|name| format!("{name}:{port}"))
         .collect();
     let endpoint_host = magic_dns_hosts.first().unwrap_or(&host);
     let accepted_hosts = if ip.is_unspecified() {
