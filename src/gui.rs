@@ -97,7 +97,7 @@ const FIELDS: [&str; 6] = [
     "clipboard",
 ];
 
-pub fn tools() -> [Value; 4] {
+pub fn tools() -> [Value; 5] {
     let size = json!({"type":"integer","minimum":1,"description":"Optional image limit in pixels. Preserve aspect ratio, never enlarge."});
     let mut props = json!({
         "monitor":{"type":"integer","minimum":1,"default":1,"description":"1 is primary. Use system_info for display IDs."},
@@ -126,6 +126,8 @@ pub fn tools() -> [Value; 4] {
         screenshot,
         json!({"name":"mouse","description":"Take a screenshot of the same monitor first. Use native pixels from its top left. Multiply resized image coordinates by scale_x and scale_y and round. Click, double_click, move and scroll require x,y. Scroll needs nonzero scroll_x or scroll_y. Drag uses path instead of x,y.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":mouse}}),
+        json!({"name":"sequence","description":"Run ordered mouse, keyboard, screenshot and wait steps in one call, executed locally without a round trip per step. Each step is {tool, arguments} or {tool:\"wait\", wait_ms}. A failed step stops the sequence. Start with a screenshot step when the window may have changed. observe=screenshot returns a final screenshot.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["steps"],"properties":{"steps":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["tool"],"properties":{"tool":{"type":"string","enum":["mouse","keyboard","screenshot","wait"]},"arguments":{"type":"object"},"wait_ms":{"type":"integer","minimum":0,"maximum":30000}}}},"observe":{"type":"string","enum":["none","screenshot"],"default":"none"},"monitor":{"type":"integer","minimum":1,"default":1},"max_width":size,"max_height":size}}}),
         json!({"name":"keyboard","description":"Start with a screenshot of the same monitor. Send one shortcut with keypress and keys, or type with text. Uses the focused control. Use observe=focus for expected focus changes. Take a fresh screenshot after a mismatch.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":props}}),
     ]
@@ -279,6 +281,9 @@ fn execute(
     previous: Option<Frame>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(Value, Option<Frame>)> {
+    if name == "sequence" {
+        return execute_sequence(args, previous, cancel);
+    }
     let (opts, action) = parse(name, args)?;
     let _dpi = windows::Dpi::enter()?;
     let id = opts.monitor.map_or(1, |v| v.get());
@@ -333,6 +338,88 @@ fn execute(
         json!({"content":[text(metadata.to_string()),null],"structuredContent":metadata});
     result["content"][1] = jpeg_block(&pixels, w, h)?;
     Ok((result, Some(frame)))
+}
+
+
+enum Step {
+    Call(String, Value),
+    Wait(u64),
+}
+
+fn parse_sequence(args: &Value) -> Result<(Vec<Step>, Value)> {
+    let obj = args.as_object().context("Expected an object")?;
+    ensure!(
+        obj.keys()
+            .all(|k| ["steps", "observe", "monitor", "max_width", "max_height"].contains(&k.as_str())),
+        "Unknown sequence field"
+    );
+    let raw = obj["steps"].as_array().context("steps must be a list")?;
+    ensure!((1..=64).contains(&raw.len()), "Sequence needs 1 to 64 steps");
+    let mut total_wait = 0u64;
+    let mut steps = vec![];
+    for item in raw {
+        let step = item.as_object().context("Each step must be an object")?;
+        match step["tool"].as_str().context("Step tool is required")? {
+            "wait" => {
+                let ms = step["wait_ms"].as_u64().context("wait needs wait_ms")?;
+                ensure!(ms <= 30000, "Wait limited to 30000 ms per step");
+                total_wait += ms;
+                steps.push(Step::Wait(ms));
+            }
+            name @ ("mouse" | "keyboard" | "screenshot") => {
+                let arguments = step
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                ensure!(arguments.is_object(), "Step arguments must be an object");
+                steps.push(Step::Call(name.into(), arguments));
+            }
+            _ => bail!("Unknown step tool"),
+        }
+    }
+    ensure!(total_wait <= 60000, "Total wait limited to 60000 ms");
+    let mut shot = json!({});
+    for key in ["monitor", "max_width", "max_height"] {
+        if let Some(v) = obj.get(key) {
+            shot[key] = v.clone();
+        }
+    }
+    if obj["observe"].as_str() == Some("screenshot") {
+        steps.push(Step::Call("screenshot".into(), shot.clone()));
+    }
+    Ok((steps, shot))
+}
+
+fn execute_sequence(
+    args: Value,
+    previous: Option<Frame>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(Value, Option<Frame>)> {
+    let (steps, _) = parse_sequence(&args)?;
+    let total = steps.len();
+    let mut frame = previous;
+    let mut last = json!({"content":[text("Sequence finished.".into())]});
+    for (index, step) in steps.into_iter().enumerate() {
+        match step {
+            Step::Wait(ms) => {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            Step::Call(name, arguments) => {
+                let (result, next) = execute(&name, arguments, frame, cancel)?;
+                frame = next;
+                if result["isError"].as_bool() == Some(true) {
+                    let info = json!({"error":format!("Step {} of {total} failed", index + 1),
+                        "step_result":result["structuredContent"]});
+                    return Ok((
+                        json!({"isError":true,"content":[text(info.to_string())],"structuredContent":info}),
+                        frame,
+                    ));
+                }
+                last = result;
+            }
+        }
+    }
+    Ok((last, frame))
 }
 
 pub async fn call(q: &Value, last: &mut Option<Frame>) -> Value {
@@ -448,6 +535,20 @@ mod tests {
         assert!(parse("mouse", json!({"action":"type","text":"abc"})).is_err());
         assert!(parse("screenshot", json!({"max_width":0})).is_err());
         assert!(parse("screenshot", json!({"monitor":"all"})).is_err());
+    }
+
+    #[test]
+    fn sequence_steps() {
+        let (steps, _) = parse_sequence(&json!({"steps":[
+            {"tool":"keyboard","arguments":{"action":"keypress","keys":["WIN","R"]}},
+            {"tool":"wait","wait_ms":500},
+            {"tool":"keyboard","arguments":{"action":"type","text":"mspaint"}}
+        ],"observe":"screenshot","max_width":1024}))
+        .unwrap();
+        assert_eq!(steps.len(), 4);
+        assert!(parse_sequence(&json!({"steps":[]})).is_err());
+        assert!(parse_sequence(&json!({"steps":[{"tool":"shell"}]})).is_err());
+        assert!(parse_sequence(&json!({"steps":[{"tool":"wait","wait_ms":30001}]})).is_err());
     }
 
     #[test]
