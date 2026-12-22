@@ -102,6 +102,8 @@ async fn magic_dns_hosts_require_the_discovered_name_port_and_credentials() {
         ("renamed-pc:8766", StatusCode::OK),
         ("RENAMED-PC:8766", StatusCode::OK),
         ("renamed-pc.example.ts.net:8766", StatusCode::OK),
+        ("renamed-pc.example.ts.net", StatusCode::OK),
+        ("arbitrary.example.ts.net", StatusCode::FORBIDDEN),
         ("arbitrary.example.ts.net:8766", StatusCode::FORBIDDEN),
         ("renamed-pc.example.org:8766", StatusCode::FORBIDDEN),
         ("renamed-pc:8767", StatusCode::FORBIDDEN),
