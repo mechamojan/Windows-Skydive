@@ -354,14 +354,38 @@ pub(super) fn input(a: Action, f: &Frame, cancel: &std::sync::atomic::AtomicBool
                 .collect::<Result<Vec<_>>>()?;
             position(points[0])?;
             send(&[left])?;
+            // SendInput move events, interpolated by distance, so drawing
+            // apps track the stroke. SetCursorPos alone drops segments.
+            let (vx, vy, vw, vh) = unsafe {
+                (
+                    GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                )
+            };
+            let move_to = |(x, y): (i32, i32)| -> Result<()> {
+                let mut event = mouse(
+                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    0,
+                );
+                event.Anonymous.mi.dx = ((x - vx) as i64 * 65535 / (vw - 1).max(1) as i64) as i32;
+                event.Anonymous.mi.dy = ((y - vy) as i64 * 65535 / (vh - 1).max(1) as i64) as i32;
+                send(&[event])
+            };
             // Release even when a display disconnects or the user interrupts a drag.
             let movement = points.windows(2).try_for_each(|pair| -> Result<()> {
                 let [(x, y), (end_x, end_y)] = [pair[0], pair[1]];
-                let steps = if points.len() == 2 { 16 } else { 1 };
+                let dist = ((end_x - x) as f64).hypot((end_y - y) as f64);
+                let steps = ((dist / 4.0).ceil() as i32).clamp(1, 64);
                 for i in 1..=steps {
-                    std::thread::sleep(std::time::Duration::from_millis(8));
-                    check()?;
-                    position((x + (end_x - x) * i / steps, y + (end_y - y) * i / steps))?;
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    ensure!(
+                        !cancel.load(std::sync::atomic::Ordering::Acquire)
+                            && unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } >= 0,
+                        "Stopped by Escape"
+                    );
+                    move_to((x + (end_x - x) * i / steps, y + (end_y - y) * i / steps))?;
                 }
                 Ok(())
             });
