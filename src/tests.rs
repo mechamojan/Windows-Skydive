@@ -93,6 +93,7 @@ async fn magic_dns_hosts_require_the_discovered_name_port_and_credentials() {
         magic_dns_hosts: vec![
             "renamed-pc:8766".into(),
             "renamed-pc.example.ts.net:8766".into(),
+            "renamed-pc.example.ts.net".into(),
         ],
         auth: "Bearer test".into(),
         tx,
