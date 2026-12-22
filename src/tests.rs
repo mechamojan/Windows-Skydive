@@ -243,7 +243,7 @@ async fn preserves_ax_refs_and_advertises_native_gui() {
         let result = &response["result"];
         match index {
             0 => {
-                for tool in &result["tools"].as_array().unwrap()[3..5] {
+                for tool in &result["tools"].as_array().unwrap()[4..6] {
                     let props = &tool["inputSchema"]["properties"];
                     assert_eq!(props["observe"]["default"], "none");
                     assert_eq!(
@@ -253,7 +253,7 @@ async fn preserves_ax_refs_and_advertises_native_gui() {
                     assert!(props.get("return_screenshot").is_none());
                 }
                 assert!(
-                    result["tools"][5]["description"]
+                    result["tools"][6]["description"]
                         .as_str()
                         .unwrap()
                         .contains("Requires the Windows Skydive browser extension")
@@ -270,6 +270,7 @@ async fn preserves_ax_refs_and_advertises_native_gui() {
                         "AX",
                         "system_info",
                         "screenshot",
+                        "sequence",
                         "mouse",
                         "keyboard",
                         "dom"
