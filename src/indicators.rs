@@ -125,6 +125,9 @@ fn notice(params: &Value, settings: ToastSettings) -> Option<Notice> {
     let mut action = args;
     let label = match tool {
         "screenshot" => "Screenshot",
+        // A sequence runs many steps in one call. The frame must cover the
+        // whole call so Jan always sees when Muse is acting on his PC.
+        "sequence" => "Muse no PC",
         "mouse" | "keyboard" => "",
         "AX" => match args["mode"].as_str() {
             Some("apps") => "List apps",
