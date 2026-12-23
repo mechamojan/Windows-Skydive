@@ -1,6 +1,6 @@
 [package]
 name = "windows-skydive-gui"
-version = "0.2.11"
+version = "0.2.12"
 edition = "2024"
 build = "build.rs"
 
@@ -12,7 +12,7 @@ winreg = "0.56"
 serde_json = '1'
 serde = { version = '1', features = ['derive'] }
 time = '0.3'
-windows-sys = { version = '0.61', features = ['Win32_System_Registry', 'Win32_UI_Shell'] }
+windows-sys = { version = '0.61', features = ['Win32_Foundation', 'Win32_System_Registry', 'Win32_UI_Shell', 'Win32_UI_WindowsAndMessaging'] }
 flate2 = { version = "1", optional = true }
 sha2 = { version = "0.11", optional = true }
 windows-skydive = { path = ".." }
