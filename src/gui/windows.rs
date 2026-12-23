@@ -275,7 +275,57 @@ fn shortcut(names: Vec<String>) -> Result<Vec<INPUT>> {
         .collect())
 }
 
+// Windows the agent must never see or click: the avatar and its chat
+// balloon. They are excluded from capture by the desktop app, and input
+// aimed at them is refused here so they never block the desktop.
+static PRIVATE_WINDOWS: std::sync::OnceLock<std::sync::Mutex<Vec<isize>>> =
+    std::sync::OnceLock::new();
+
+pub(super) fn register_private_window(hwnd: isize) {
+    if hwnd != 0 {
+        PRIVATE_WINDOWS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .push(hwnd);
+    }
+}
+
+fn private_at((x, y): (i32, i32)) -> bool {
+    let Some(windows) = PRIVATE_WINDOWS.get() else {
+        return false;
+    };
+    let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+    if hit.is_null() {
+        return false;
+    }
+    let root = unsafe { GetAncestor(hit, GA_ROOT) } as isize;
+    windows.lock().unwrap().contains(&root)
+}
+
+// A real absolute move through the input queue, so hover and drag state
+// update in the target app. SetCursorPos alone teleports the cursor and
+// some apps never see the movement.
+fn move_absolute((x, y): (i32, i32)) -> Result<()> {
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    let mut event = mouse(
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        0,
+    );
+    event.Anonymous.mi.dx = ((x - vx) as i64 * 65535 / (vw - 1).max(1) as i64) as i32;
+    event.Anonymous.mi.dy = ((y - vy) as i64 * 65535 / (vh - 1).max(1) as i64) as i32;
+    send(&[event])
+}
+
 fn position((x, y): (i32, i32)) -> Result<()> {
+    move_absolute((x, y))?;
     let mut actual = POINT::default();
     ensure!(
         unsafe { SetCursorPos(x, y) != 0 && GetCursorPos(&mut actual) != 0 }
@@ -304,6 +354,20 @@ pub(super) fn input(a: Action, f: &Frame, cancel: &std::sync::atomic::AtomicBool
         f.focus.0 != 0 && focus().0 == f.focus.0,
         "Foreground window changed"
     );
+    let target = match &a {
+        Action::Click { x, y, .. }
+        | Action::DoubleClick { x, y }
+        | Action::Move { x, y }
+        | Action::Scroll { x, y, .. } => Some((*x, *y)),
+        Action::Drag { path } => path.first().map(|p| (p.x, p.y)),
+        _ => None,
+    };
+    if let Some((x, y)) = target {
+        ensure!(
+            !private_at(m.desktop(x, y)?),
+            "Target is under the private avatar or chat window; not clicking it"
+        );
+    }
     let at = |x, y| position(m.desktop(x, y)?);
     let left = mouse(MOUSEEVENTF_LEFTDOWN, 0);
     let up = mouse(MOUSEEVENTF_LEFTUP, 0);
@@ -343,7 +407,7 @@ pub(super) fn input(a: Action, f: &Frame, cancel: &std::sync::atomic::AtomicBool
             at(x, y)?;
             send(&events)
         }
-        Action::Drag { path } => {
+        Action::Drag { path, duration_ms } => {
             ensure!(
                 (2..=256).contains(&path.len()),
                 "Drag requires 2 to 256 points"
@@ -356,36 +420,34 @@ pub(super) fn input(a: Action, f: &Frame, cancel: &std::sync::atomic::AtomicBool
             send(&[left])?;
             // SendInput move events, interpolated by distance, so drawing
             // apps track the stroke. SetCursorPos alone drops segments.
-            let (vx, vy, vw, vh) = unsafe {
-                (
-                    GetSystemMetrics(SM_XVIRTUALSCREEN),
-                    GetSystemMetrics(SM_YVIRTUALSCREEN),
-                    GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
-                )
-            };
-            let move_to = |(x, y): (i32, i32)| -> Result<()> {
-                let mut event = mouse(
-                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                    0,
-                );
-                event.Anonymous.mi.dx = ((x - vx) as i64 * 65535 / (vw - 1).max(1) as i64) as i32;
-                event.Anonymous.mi.dy = ((y - vy) as i64 * 65535 / (vh - 1).max(1) as i64) as i32;
-                send(&[event])
-            };
+            // duration_ms spreads the whole drag at a human pace for
+            // text-box and window drags; drawing strokes stay fast.
+            let segments: Vec<i32> = points
+                .windows(2)
+                .map(|pair| {
+                    let dist = ((pair[1].0 - pair[0].0) as f64)
+                        .hypot((pair[1].1 - pair[0].1) as f64);
+                    ((dist / 4.0).ceil() as i32).clamp(1, 64)
+                })
+                .collect();
+            let total_steps: i32 = segments.iter().sum();
+            let sleep_ms = duration_ms
+                .map(|d| (d / total_steps.max(1) as u64).max(1))
+                .unwrap_or(2);
             // Release even when a display disconnects or the user interrupts a drag.
-            let movement = points.windows(2).try_for_each(|pair| -> Result<()> {
+            let movement = points
+                .windows(2)
+                .zip(&segments)
+                .try_for_each(|(pair, &steps)| -> Result<()> {
                 let [(x, y), (end_x, end_y)] = [pair[0], pair[1]];
-                let dist = ((end_x - x) as f64).hypot((end_y - y) as f64);
-                let steps = ((dist / 4.0).ceil() as i32).clamp(1, 64);
                 for i in 1..=steps {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
                     ensure!(
                         !cancel.load(std::sync::atomic::Ordering::Acquire)
                             && unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } >= 0,
                         "Stopped by Escape"
                     );
-                    move_to((x + (end_x - x) * i / steps, y + (end_y - y) * i / steps))?;
+                    move_absolute((x + (end_x - x) * i / steps, y + (end_y - y) * i / steps))?;
                 }
                 Ok(())
             });
