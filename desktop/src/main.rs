@@ -23,6 +23,22 @@ fn legacy_network() -> String {
     "tailscale".into()
 }
 
+// The avatar and its chat balloon belong to Jan alone: keep them out
+// of screen capture so they never block the agent's view of the
+// desktop, and register them so synthetic input refuses to click them.
+fn hide_from_capture(window: &tauri::WebviewWindow) {
+    if let Ok(hwnd) = window.hwnd() {
+        let raw = hwnd.0 as isize;
+        windows_skydive::register_private_window(raw);
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(
+                raw as windows_sys::Win32::Foundation::HWND,
+                windows_sys::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE,
+            );
+        }
+    }
+}
+
 #[tauri::command]
 fn start_avatar_drag(window: tauri::WebviewWindow) {
     let _ = window.start_dragging();
@@ -42,7 +58,9 @@ fn toggle_chat(app: tauri::AppHandle) {
     }
     if let (Ok(pos), Ok(size)) = (avatar.outer_position(), avatar.outer_size()) {
         let x = pos.x + size.width as i32 / 2 - 210;
-        let y = pos.y + size.height as i32 + 6;
+        // The avatar image sits centered in a padded window so its
+        // shadow is not clipped; open the balloon just under the image.
+        let y = pos.y + size.height as i32 - 14;
         let _ = chat.set_position(tauri::PhysicalPosition::new(x.max(0), y));
     }
     let _ = chat.show();
@@ -411,11 +429,15 @@ fn main() {
                 })
                 .build(app)?;
             if let Some(avatar) = app.get_webview_window("avatar") {
+                hide_from_capture(&avatar);
                 if let Ok(Some(monitor)) = app.primary_monitor() {
                     let w = monitor.size().width as i32;
-                    let _ = avatar.set_position(tauri::PhysicalPosition::new((w - 72) / 2, 8));
+                    let _ = avatar.set_position(tauri::PhysicalPosition::new((w - 104) / 2, 0));
                 }
                 let _ = avatar.show();
+            }
+            if let Some(chat) = app.get_webview_window("chat") {
+                hide_from_capture(&chat);
             }
             if auto_start {
                 let state = app.state::<Control>();
