@@ -165,6 +165,28 @@ fn describe(params: &Value, read: Option<BrowserRead>) -> (&'static str, String)
         }
         Some("system_info") => return ("System", "Read system info".into()),
         Some("screenshot") => return ("Capture", format!("Monitor {monitor} · Screenshot")),
+        Some("sequence") => {
+            // Expand every step so the log shows exactly what ran, in order.
+            // Typed text stays private, only the action kind is recorded.
+            let steps = args["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let mut title = steps.iter().take(12).map(|step| {
+                match step["tool"].as_str() {
+                    Some("wait") => format!("Wait {}ms", step["wait_ms"].as_u64().unwrap_or(0)),
+                    Some("screenshot") => "Screenshot".into(),
+                    _ => {
+                        let sa = &step["arguments"];
+                        let mut a = serde_json::json!({"type":sa["action"]});
+                        for key in ["x", "y", "button", "keys", "path", "scroll_x", "scroll_y"] {
+                            if let Some(v) = sa.get(key) { a[key] = v.clone(); }
+                        }
+                        action(&a)
+                    }
+                }
+            }).collect::<Vec<_>>().join(" → ");
+            if steps.len() > 12 { title.push_str(&format!(" + {} more", steps.len() - 12)); }
+            if title.is_empty() { title = "Sequence".into(); }
+            return ("Input", format!("Monitor {monitor} · {title}"));
+        }
         Some("mouse" | "keyboard") => {
             // Map only known action fields. Never copy arbitrary input text to history.
             let mut a = serde_json::json!({"type":args["action"]});
