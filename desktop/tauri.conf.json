@@ -8,16 +8,42 @@
   "app": {
     "withGlobalTauri": true,
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; script-src 'self'"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; script-src 'self'; img-src 'self' data:"
     },
     "windows": [
       {
         "title": "Windows Skydive",
         "width": 820,
-      "minWidth": 620,
-      "minHeight": 500,
+        "minWidth": 620,
+        "minHeight": 500,
         "height": 720,
-        "resizable": true
+        "resizable": true,
+        "label": "main"
+      },
+      {
+        "label": "avatar",
+        "title": "Muse",
+        "url": "avatar.html",
+        "width": 72,
+        "height": 72,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false
+      },
+      {
+        "label": "chat",
+        "title": "PC do Jan",
+        "url": "https://muse.ai/thread/6ec4d2d1-ff28-4f55-bed8-765066d3d21b",
+        "width": 420,
+        "height": 640,
+        "resizable": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false
       }
     ]
   },
