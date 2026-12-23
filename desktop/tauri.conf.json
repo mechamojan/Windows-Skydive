@@ -1,6 +1,6 @@
 {
   "productName": "Windows Skydive",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "identifier": "dev.dollarakshay.windows-skydive",
   "build": {
     "frontendDist": "../ui"
@@ -24,8 +24,8 @@
         "label": "avatar",
         "title": "Muse",
         "url": "avatar.html",
-        "width": 72,
-        "height": 72,
+        "width": 104,
+        "height": 104,
         "resizable": false,
         "decorations": false,
         "transparent": true,
