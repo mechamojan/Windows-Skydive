@@ -24,6 +24,32 @@ fn legacy_network() -> String {
 }
 
 #[tauri::command]
+fn start_avatar_drag(window: tauri::WebviewWindow) {
+    let _ = window.start_dragging();
+}
+
+#[tauri::command]
+fn toggle_chat(app: tauri::AppHandle) {
+    let (Some(avatar), Some(chat)) = (
+        app.get_webview_window("avatar"),
+        app.get_webview_window("chat"),
+    ) else {
+        return;
+    };
+    if chat.is_visible().unwrap_or(false) {
+        let _ = chat.hide();
+        return;
+    }
+    if let (Ok(pos), Ok(size)) = (avatar.outer_position(), avatar.outer_size()) {
+        let x = pos.x + size.width as i32 / 2 - 210;
+        let y = pos.y + size.height as i32 + 6;
+        let _ = chat.set_position(tauri::PhysicalPosition::new(x.max(0), y));
+    }
+    let _ = chat.show();
+    let _ = chat.set_focus();
+}
+
+#[tauri::command]
 fn adapters() -> Result<Vec<network::Adapter>, String> {
     network::adapters().map_err(|e| e.to_string())
 }
@@ -351,7 +377,9 @@ fn main() {
             clear_logs,
             open_logs,
             bearer_token,
-            preview_toast
+            preview_toast,
+            start_avatar_drag,
+            toggle_chat
         ])
         .setup(move |app| {
             let menu = MenuBuilder::new(app)
@@ -382,6 +410,13 @@ fn main() {
                     _ => {}
                 })
                 .build(app)?;
+            if let Some(avatar) = app.get_webview_window("avatar") {
+                if let Ok(Some(monitor)) = app.primary_monitor() {
+                    let w = monitor.size().width as i32;
+                    let _ = avatar.set_position(tauri::PhysicalPosition::new((w - 72) / 2, 8));
+                }
+                let _ = avatar.show();
+            }
             if auto_start {
                 let state = app.state::<Control>();
                 state.lock().unwrap().start(state.inner().clone(), true);
