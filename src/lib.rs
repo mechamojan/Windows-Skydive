@@ -33,6 +33,13 @@ use tokio::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
 
 pub const PORT: u16 = 8766;
+
+/// Mark a window as private to the person at the PC: synthetic input
+/// aimed at it is refused. The desktop app registers the avatar and
+/// chat balloon and also excludes them from screen capture.
+pub fn register_private_window(hwnd: isize) {
+    gui::register_private_window(hwnd);
+}
 const HIDDEN: u32 = 0x08000000;
 
 pub fn config_dir() -> Result<PathBuf> {
