@@ -73,6 +73,8 @@ enum Action {
     },
     Drag {
         path: Vec<Point>,
+        #[serde(default)]
+        duration_ms: Option<u64>,
     },
     Scroll {
         x: i32,
@@ -115,6 +117,7 @@ pub fn tools() -> [Value; 5] {
     mouse["y"] = pixel.clone();
     mouse["button"] = json!({"type":"string","enum":["left","middle","right"],"default":"left"});
     mouse["path"] = json!({"type":"array","minItems":2,"maxItems":256,"items":{"type":"object","required":["x","y"],"properties":{"x":pixel,"y":pixel},"additionalProperties":false}});
+    mouse["duration_ms"] = json!({"type":"integer","minimum":0,"maximum":10000,"description":"Drag only: spread the drag over this many milliseconds. Use about 800 for text-box and window drags that need a human pace; omit for drawing strokes."});
     mouse["scroll_x"] = json!({"type":"integer","minimum":-100,"maximum":100,"description":"Wheel steps right, negative left."});
     mouse["scroll_y"] = json!({"type":"integer","minimum":-100,"maximum":100,"description":"Wheel steps down, negative up."});
     props["action"] = json!({"type":"string","enum":["keypress","type"]});
@@ -128,9 +131,13 @@ pub fn tools() -> [Value; 5] {
         "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":mouse}}),
         json!({"name":"keyboard","description":"Start with a screenshot of the same monitor. Send one shortcut with keypress and keys, or type with text. Uses the focused control. Use observe=focus for expected focus changes. Take a fresh screenshot after a mismatch.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":props}}),
-        json!({"name":"sequence","description":"Run ordered mouse, keyboard, screenshot and wait steps in one call, executed locally without a round trip per step. Each step is {tool, arguments} or {tool:\"wait\", wait_ms}. A failed step stops the sequence. Start with a screenshot step when the window may have changed. observe=screenshot returns a final screenshot.",
-        "inputSchema":{"type":"object","additionalProperties":false,"required":["steps"],"properties":{"steps":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["tool"],"properties":{"tool":{"type":"string","enum":["mouse","keyboard","screenshot","wait"]},"arguments":{"type":"object"},"wait_ms":{"type":"integer","minimum":0,"maximum":30000}}}},"observe":{"type":"string","enum":["none","screenshot"],"default":"none"},"monitor":{"type":"integer","minimum":1,"default":1},"max_width":size,"max_height":size}}}),
+        json!({"name":"sequence","description":"Run ordered mouse, keyboard, screenshot and wait steps in one call, executed locally without a round trip per step. Each step is {tool, arguments} or {tool:\"wait\", wait_ms}. A failed step stops the sequence. Start with a screenshot step when the window may have changed. observe is optional; observe=screenshot returns a final screenshot.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["steps"],"properties":{"steps":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","additionalProperties":false,"required":["tool"],"properties":{"tool":{"type":"string","enum":["mouse","keyboard","screenshot","wait"]},"arguments":{"type":"object"},"wait_ms":{"type":"integer","minimum":0,"maximum":30000}}}},"observe":{"type":"string","enum":["none","screenshot"],"default":"none"},"monitor":{"type":"integer","minimum":1,"default":1},"max_width":size,"max_height":size}}}),
     ]
+}
+
+pub(crate) fn register_private_window(hwnd: isize) {
+    windows::register_private_window(hwnd);
 }
 
 fn fields(args: &Value) -> Result<Vec<&str>> {
@@ -353,15 +360,25 @@ fn parse_sequence(args: &Value) -> Result<(Vec<Step>, Value)> {
             .all(|k| ["steps", "observe", "monitor", "max_width", "max_height"].contains(&k.as_str())),
         "Unknown sequence field"
     );
-    let raw = obj["steps"].as_array().context("steps must be a list")?;
-    ensure!((1..=64).contains(&raw.len()), "Sequence needs 1 to 64 steps");
+    let raw = obj
+        .get("steps")
+        .and_then(Value::as_array)
+        .context("steps must be a list")?;
+    ensure!((1..=128).contains(&raw.len()), "Sequence needs 1 to 128 steps");
     let mut total_wait = 0u64;
     let mut steps = vec![];
     for item in raw {
         let step = item.as_object().context("Each step must be an object")?;
-        match step["tool"].as_str().context("Step tool is required")? {
+        match step
+            .get("tool")
+            .and_then(Value::as_str)
+            .context("Step tool is required")?
+        {
             "wait" => {
-                let ms = step["wait_ms"].as_u64().context("wait needs wait_ms")?;
+                let ms = step
+                    .get("wait_ms")
+                    .and_then(Value::as_u64)
+                    .context("wait needs wait_ms")?;
                 ensure!(ms <= 30000, "Wait limited to 30000 ms per step");
                 total_wait += ms;
                 steps.push(Step::Wait(ms));
@@ -384,7 +401,8 @@ fn parse_sequence(args: &Value) -> Result<(Vec<Step>, Value)> {
             shot[key] = v.clone();
         }
     }
-    if obj["observe"].as_str() == Some("screenshot") {
+    // Map indexing panics on a missing key; observe is optional.
+    if obj.get("observe").and_then(Value::as_str) == Some("screenshot") {
         steps.push(Step::Call("screenshot".into(), shot.clone()));
     }
     Ok((steps, shot))
@@ -546,6 +564,15 @@ mod tests {
         ],"observe":"screenshot","max_width":1024}))
         .unwrap();
         assert_eq!(steps.len(), 4);
+        // observe is optional: omitting it must not panic or add a step.
+        let (steps, _) = parse_sequence(&json!({"steps":[
+            {"tool":"screenshot","arguments":{"max_width":640}},
+            {"tool":"wait","wait_ms":100}
+        ]}))
+        .unwrap();
+        assert_eq!(steps.len(), 2);
+        assert!(parse_sequence(&json!({"steps":[{}]})).is_err());
+        assert!(parse_sequence(&json!({"steps":[{"tool":"wait"}]})).is_err());
         assert!(parse_sequence(&json!({"steps":[]})).is_err());
         assert!(parse_sequence(&json!({"steps":[{"tool":"shell"}]})).is_err());
         assert!(parse_sequence(&json!({"steps":[{"tool":"wait","wait_ms":30001}]})).is_err());
