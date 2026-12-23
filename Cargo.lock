@@ -3842,7 +3842,7 @@ dependencies = [
 
 [[package]]
 name = "windows-skydive"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "anyhow",
  "axum",
@@ -3860,7 +3860,7 @@ dependencies = [
 
 [[package]]
 name = "windows-skydive-gui"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "flate2",
  "serde",
