@@ -391,10 +391,12 @@ pub async fn serve_desktop(
         ip
     };
     let host = format!("{advertised}:{port}");
+    // Tailscale Serve terminates HTTPS on 443 and forwards the bare
+    // MagicDNS name as Host to the loopback listener, so accept both.
     let magic_dns_hosts: Vec<_> = network::magic_dns_names(ip)
         .await
         .into_iter()
-        .map(|name| format!("{name}:{port}"))
+        .flat_map(|name| [format!("{name}:{port}"), name])
         .collect();
     let endpoint_host = magic_dns_hosts.first().unwrap_or(&host);
     let accepted_hosts = if ip.is_unspecified() {
