@@ -275,9 +275,9 @@ fn shortcut(names: Vec<String>) -> Result<Vec<INPUT>> {
         .collect())
 }
 
-// Windows the agent must never see or click: the avatar and its chat
-// balloon. They are excluded from capture by the desktop app, and input
-// aimed at them is refused here so they never block the desktop.
+// Windows private to Jan: the avatar and its chat balloon. They are
+// excluded from capture by the desktop app, and synthetic input passes
+// through them here, so what the agent sees is what its click hits.
 static PRIVATE_WINDOWS: std::sync::OnceLock<std::sync::Mutex<Vec<isize>>> =
     std::sync::OnceLock::new();
 
@@ -301,6 +301,48 @@ fn private_at((x, y): (i32, i32)) -> bool {
     }
     let root = unsafe { GetAncestor(hit, GA_ROOT) } as isize;
     windows.lock().unwrap().contains(&root)
+}
+
+fn private_foreground() -> bool {
+    let Some(windows) = PRIVATE_WINDOWS.get() else {
+        return false;
+    };
+    let root = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) } as isize;
+    windows.lock().unwrap().contains(&root)
+}
+
+// Synthetic input must pass through the avatar and chat balloon to
+// whatever is behind them, exactly as the capture-excluded screenshot
+// shows. Jan still sees and clicks them normally: the click-through
+// style is set only for the duration of one synthetic input call and
+// restored right after, even on error.
+struct ClickThrough(Vec<(HWND, isize)>);
+
+impl ClickThrough {
+    fn enable() -> Self {
+        let mut saved = vec![];
+        if let Some(windows) = PRIVATE_WINDOWS.get() {
+            for &raw in windows.lock().unwrap().iter() {
+                let hwnd = raw as HWND;
+                let old = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+                let through = old | WS_EX_LAYERED as isize | WS_EX_TRANSPARENT as isize;
+                if unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, through) } != 0
+                    || old == through
+                {
+                    saved.push((hwnd, old));
+                }
+            }
+        }
+        Self(saved)
+    }
+}
+
+impl Drop for ClickThrough {
+    fn drop(&mut self) {
+        for (hwnd, old) in self.0.drain(..) {
+            unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, old) };
+        }
+    }
 }
 
 // A real absolute move through the input queue, so hover and drag state
@@ -354,20 +396,24 @@ pub(super) fn input(a: Action, f: &Frame, cancel: &std::sync::atomic::AtomicBool
         f.focus.0 != 0 && focus().0 == f.focus.0,
         "Foreground window changed"
     );
-    let target = match &a {
+    // Typing must never land in Jan's chat balloon.
+    if matches!(a, Action::Keypress { .. } | Action::Type { .. }) {
+        ensure!(
+            !private_foreground(),
+            "The private chat window has focus; click the target window first"
+        );
+    }
+    let touches_private = match &a {
         Action::Click { x, y, .. }
         | Action::DoubleClick { x, y }
         | Action::Move { x, y }
-        | Action::Scroll { x, y, .. } => Some((*x, *y)),
-        Action::Drag { path } => path.first().map(|p| (p.x, p.y)),
-        _ => None,
+        | Action::Scroll { x, y, .. } => private_at(m.desktop(*x, *y)?),
+        Action::Drag { path, .. } => path
+            .iter()
+            .any(|p| m.desktop(p.x, p.y).is_ok_and(private_at)),
+        _ => false,
     };
-    if let Some((x, y)) = target {
-        ensure!(
-            !private_at(m.desktop(x, y)?),
-            "Target is under the private avatar or chat window; not clicking it"
-        );
-    }
+    let _through = touches_private.then(ClickThrough::enable);
     let at = |x, y| position(m.desktop(x, y)?);
     let left = mouse(MOUSEEVENTF_LEFTDOWN, 0);
     let up = mouse(MOUSEEVENTF_LEFTUP, 0);
